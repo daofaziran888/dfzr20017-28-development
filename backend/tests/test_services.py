@@ -380,9 +380,9 @@ def test_exhibition_with_inheritor():
 
 
 def test_all_modules_instantiate():
-    """确保所有18个服务可以正常实例化。"""
+    """确保所有19个服务可以正常实例化。"""
     from app.services import SERVICES
-    assert len(SERVICES) == 18
+    assert len(SERVICES) == 19
 
     for key, svc in SERVICES.items():
         assert svc.MODULE == key

@@ -37,7 +37,7 @@ class TrainingService(BaseModuleService):
 
         return super()._create_entry(values)
 
-    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def _run_action(self, entry_id: int, action: str, values: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str]:
         if action == "登记授徒":
             entry = store.find(self.MODULE, entry_id)
             if entry:

@@ -14,6 +14,7 @@ from app.services.funding import FundingService
 from app.services.audit import AuditService
 from app.services.documentation import DocumentationService
 from app.services.restoration import RestorationService
+from app.services.page_check import PageCheckService
 from app.services.product_dev import ProductDevService
 from app.services.festival import FestivalService
 from app.services.digital_archive import DigitalArchiveService
@@ -34,6 +35,7 @@ SERVICES: dict[str, BaseModuleService] = {
     "audit": AuditService(),
     "documentation": DocumentationService(),
     "restoration": RestorationService(),
+    "page_check": PageCheckService(),
     "product_dev": ProductDevService(),
     "festival": FestivalService(),
     "digital_archive": DigitalArchiveService(),

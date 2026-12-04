@@ -259,3 +259,251 @@ def get_restoration_recommendations() -> list[dict[str, Any]]:
                     "suggested_action": "建议启动修复保护",
                 })
     return recommendations
+
+
+# ---- 缺页核查与施工开工审批 ----
+
+# 核查项三种结论：档案不存在 / 指定页缺失 / 已确认无需文献，外加合格状态。
+PAGE_RESULT_ARCHIVE_MISSING = "档案不存在"
+PAGE_RESULT_PAGE_MISSING = "指定页缺失"
+PAGE_RESULT_NOT_REQUIRED = "无需文献"
+PAGE_RESULT_QUALIFIED = "核查合格"
+PAGE_RESULTS_BLOCKING = {PAGE_RESULT_ARCHIVE_MISSING, PAGE_RESULT_PAGE_MISSING}
+
+# 核查单状态
+SHEET_STATUS_PASSED = "核查合格"
+SHEET_STATUS_PARTIAL = "部分缺页"
+SHEET_STATUS_WAITING = "待补页"
+SHEET_STATUS_EXEMPT = "已确认（无需文献）"
+SHEET_STATUS_REVIEWING = "核查中"
+
+# 施工步骤办理去向
+STEP_APPROVED = "已出具开工凭据"
+STEP_WAITING = "待补页后办理"
+STEP_BLOCKED = "不予开工"
+
+
+def get_documentation(title: str) -> dict[str, Any] | None:
+    """按文献标题读取档案条目（不限状态，供核查区分未入库与缺页）。"""
+    return next((r for r in store.rows("documentation")
+                 if r.get("文献标题") == title), None)
+
+
+def get_confirmed_documentation(title: str) -> dict[str, Any] | None:
+    doc = get_documentation(title)
+    return doc if doc and doc.get("status") == "已确认" else None
+
+
+def get_document_catalog(title: str) -> list[dict[str, Any]]:
+    """读取已入库文献的卷页目录，结构为 [{卷号, 起页, 止页}]。"""
+    doc = get_confirmed_documentation(title)
+    catalog = doc.get("卷页目录") if doc else None
+    return catalog if isinstance(catalog, list) else []
+
+
+def page_in_catalog(catalog: list[dict[str, Any]], volume: str, page: str) -> bool:
+    """指定卷号、页号是否落在文献卷页目录内。页号支持整数区间比较。"""
+    target = str(page).strip()
+    try:
+        target_num = int(target)
+    except ValueError:
+        target_num = None
+    for item in catalog:
+        if str(item.get("卷号", "")).strip() != str(volume).strip():
+            continue
+        if target_num is None:
+            held = {str(item.get("起页", "")).strip(), str(item.get("止页", "")).strip()}
+            if target in held:
+                return True
+            continue
+        try:
+            start = int(str(item.get("起页", 0)).strip())
+            end = int(str(item.get("止页", 0)).strip())
+        except (TypeError, ValueError):
+            continue
+        if start <= target_num <= end:
+            return True
+    return False
+
+
+def verify_page(title: str, volume: str, page: str) -> tuple[str, str]:
+    """核查单个引用页，返回 (结论, 原因)。结论必须区分三种空结果。"""
+    if not title:
+        return PAGE_RESULT_NOT_REQUIRED, "该施工步骤经确认不依赖文献"
+    doc = get_documentation(title)
+    if doc is None:
+        return PAGE_RESULT_ARCHIVE_MISSING, f"文献档案「{title}」不存在，尚未编目入库"
+    if doc.get("status") != "已确认":
+        return PAGE_RESULT_ARCHIVE_MISSING, (
+            f"文献档案「{title}」当前状态为{doc.get('status', '未知')}，尚未完成编目入库"
+        )
+    catalog = get_document_catalog(title)
+    if not catalog:
+        return PAGE_RESULT_PAGE_MISSING, (
+            f"文献「{title}」已入库但未登记卷页目录，无法核对{volume or '未注卷'}第{page}页"
+        )
+    if not page_in_catalog(catalog, volume, page):
+        return PAGE_RESULT_PAGE_MISSING, (
+            f"文献「{title}」卷页目录中缺少{volume or '未注明卷号'}第{page}页"
+        )
+    return PAGE_RESULT_QUALIFIED, (
+        f"文献「{title}」{volume or '未注明卷号'}第{page}页已在卷页目录中核对合格"
+    )
+
+
+def normalize_check_items(raw: Any) -> list[dict[str, Any]]:
+    """核查项支持 JSON 文本或列表，统一成字典列表。"""
+    if isinstance(raw, str):
+        import json
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    items = []
+    for piece in raw:
+        if not isinstance(piece, dict):
+            continue
+        items.append({
+            "文献标题": str(piece.get("文献标题", "")).strip(),
+            "卷号": str(piece.get("卷号", "")).strip(),
+            "页号": str(piece.get("页号", "")).strip(),
+        })
+    return items
+
+
+def normalize_steps(raw: Any) -> list[dict[str, Any]]:
+    """施工步骤及其引用页，结构为 [{工序名称, 文献标题, 卷号, 页号}]。"""
+    if isinstance(raw, str):
+        import json
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    steps = []
+    for piece in raw:
+        if not isinstance(piece, dict):
+            continue
+        steps.append({
+            "工序名称": str(piece.get("工序名称", "")).strip(),
+            "文献标题": str(piece.get("文献标题", "")).strip(),
+            "卷号": str(piece.get("卷号", "")).strip(),
+            "页号": str(piece.get("页号", "")).strip(),
+        })
+    return [step for step in steps if step["工序名称"]]
+
+
+def evaluate_check_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """逐页核查并写回结论与原因。"""
+    results = []
+    for item in items:
+        conclusion, reason = verify_page(item["文献标题"], item["卷号"], item["页号"])
+        results.append({**item, "核查结论": conclusion, "原因说明": reason})
+    return results
+
+
+def sheet_status_from_items(items: list[dict[str, Any]]) -> str:
+    """根据核查项结论汇总核查单状态。"""
+    conclusions = {item.get("核查结论") for item in items}
+    if not items or conclusions <= {PAGE_RESULT_NOT_REQUIRED}:
+        return SHEET_STATUS_EXEMPT
+    if conclusions & PAGE_RESULTS_BLOCKING:
+        return SHEET_STATUS_PARTIAL if PAGE_RESULT_QUALIFIED in conclusions else SHEET_STATUS_WAITING
+    return SHEET_STATUS_PASSED
+
+
+def collect_missing_pages(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """仍缺的指定页（档案不存在、指定页缺失），供整单留痕。"""
+    return [
+        {
+            "文献标题": item.get("文献标题", ""),
+            "卷号": item.get("卷号", ""),
+            "页号": item.get("页号", ""),
+            "核查结论": item.get("核查结论", ""),
+            "原因说明": item.get("原因说明", ""),
+        }
+        for item in items
+        if item.get("核查结论") in PAGE_RESULTS_BLOCKING
+    ]
+
+
+def get_page_checks_for_target(target: str) -> list[dict[str, Any]]:
+    """同一修复对象名下的全部核查单。"""
+    return [r for r in store.rows("page_check")
+            if r.get("修复对象") == target and r.get("status") != "已撤回"]
+
+
+def step_page_reference(step: dict[str, Any]) -> tuple[str, str, str]:
+    return step.get("文献标题", ""), step.get("卷号", ""), step.get("页号", "")
+
+
+def evaluate_step(step: dict[str, Any], target: str) -> dict[str, Any]:
+    """判定单道施工步骤的开工资格，并给出办理去向与原因。"""
+    title, volume, page = step_page_reference(step)
+    if not title:
+        # 明确登记为无需文献的独立工序，凭核查单免文献结论放行。
+        exempt = any(
+            sheet.get("修复对象") == target
+            and any(item.get("核查结论") == PAGE_RESULT_NOT_REQUIRED
+                    for item in sheet.get("核查项", []))
+            for sheet in get_page_checks_for_target(target)
+        )
+        if exempt:
+            return {**step, "办理去向": STEP_APPROVED, "审批结论": PAGE_RESULT_NOT_REQUIRED,
+                    "原因说明": "该工序已确认无需文献，具备开工资格"}
+        conclusion, reason = verify_page(title, volume, page)
+    else:
+        # 同一引用页只认真对应该文献、该页号且核查合格的核查单。
+        matched = None
+        for sheet in get_page_checks_for_target(target):
+            for item in sheet.get("核查项", []):
+                if (item.get("文献标题") == title and item.get("卷号") == volume
+                        and item.get("页号") == page):
+                    matched = item
+                    break
+            if matched:
+                break
+        if matched is None:
+            conclusion, reason = verify_page(title, volume, page)
+        else:
+            conclusion, reason = matched["核查结论"], matched["原因说明"]
+
+    if conclusion == PAGE_RESULT_QUALIFIED or conclusion == PAGE_RESULT_NOT_REQUIRED:
+        return {**step, "办理去向": STEP_APPROVED, "审批结论": conclusion, "原因说明": reason}
+    if conclusion in PAGE_RESULTS_BLOCKING:
+        return {**step, "办理去向": STEP_WAITING, "审批结论": conclusion,
+                "原因说明": f"等待资料补齐：{reason}"}
+    return {**step, "办理去向": STEP_BLOCKED, "审批结论": conclusion, "原因说明": reason}
+
+
+def evaluate_restoration_steps(steps: list[dict[str, Any]], target: str) -> list[dict[str, Any]]:
+    return [evaluate_step(step, target) for step in steps]
+
+
+def restoration_missing_pages(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """汇总一张施工申请（修复工作台）仍缺的卷页，任何办理结果都保留。"""
+    missing: list[dict[str, Any]] = []
+    for sheet in get_page_checks_for_target(entry.get("修复对象", "")):
+        for page in collect_missing_pages(sheet.get("核查项", [])):
+            if page not in missing:
+                missing.append(page)
+    return missing
+
+
+def resync_sheet(sheet: dict[str, Any]) -> bool:
+    """文献编目入库后按卷页目录重新核查原核查单，返回状态是否变化。"""
+    before = sheet.get("status")
+    sheet["核查项"] = evaluate_check_items([
+        {key: item.get(key, "") for key in ("文献标题", "卷号", "页号")}
+        for item in sheet.get("核查项", [])
+    ])
+    sheet["缺页清单"] = collect_missing_pages(sheet["核查项"])
+    if before in (SHEET_STATUS_PASSED, SHEET_STATUS_EXEMPT):
+        return False
+    sheet["status"] = sheet_status_from_items(sheet["核查项"])
+    sheet["abnormal"] = bool(sheet["缺页清单"])
+    sheet["pending"] = sheet["status"] != SHEET_STATUS_PASSED
+    return sheet["status"] != before

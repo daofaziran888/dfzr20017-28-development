@@ -38,11 +38,45 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  values: Record<string, unknown> = {},
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, values }),
   })
+  return await response.json()
+}
+
+export type WorkbenchRow = {
+  修复记录id: number
+  修复对象: string
+  登记编号: string
+  状态: string
+  施工步骤: Array<Record<string, string>>
+  开工凭据: Array<Record<string, string>>
+  补件资料: Array<Record<string, string>>
+  仍缺卷页: Array<Record<string, string>>
+  缺页提示: string
+  审批记录: Array<Record<string, string>>
+  关联核查单: Array<Record<string, string>>
+}
+
+export async function fetchRestorationWorkbench(): Promise<WorkbenchRow[]> {
+  const response = await request('/api/business/restoration-workbench')
+  if (!response.ok) throw new Error('施工工作台读取失败')
+  return await response.json()
+}
+
+export async function fetchMissingPageFlags(): Promise<WorkbenchRow[]> {
+  const response = await request('/api/business/missing-page-flags')
+  if (!response.ok) throw new Error('缺页标注读取失败')
+  return await response.json()
+}
+
+export async function fetchPageChecks(target?: string): Promise<EntryRow[]> {
+  const query = target ? `?target=${encodeURIComponent(target)}` : ''
+  const response = await request(`/api/business/page-checks${query}`)
+  if (!response.ok) throw new Error('缺页核查单读取失败')
   return await response.json()
 }
 
